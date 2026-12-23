@@ -1345,26 +1345,21 @@ public class COMTests : GeneratorTestBase
     {
         this.compilation = this.starterCompilations["net10.0"];
         this.parseOptions = this.parseOptions.WithLanguageVersion(GetLanguageVersionForTfm("net10.0") ?? LanguageVersion.Latest);
-        string visibility = existingTypeIsVisible ? "public" : "internal";
-        CSharpCompilation referencedProject = this.AddCode(
-            $$"""
-                namespace Windows.Win32
-                {
-                    {{visibility}} unsafe interface IVTable
-                    {
-                    }
 
-                    {{visibility}} unsafe interface IVTable<TComInterface, TVTable> : IVTable
-                        where TComInterface : unmanaged, IVTable<TComInterface, TVTable>
-                        where TVTable : unmanaged
-                    {
-                        static abstract void PopulateVTable(TVTable* vtable);
-                    }
-                }
-                """,
-            compilation: this.compilation.WithAssemblyName("IVTableReference"));
-        this.AssertNoDiagnostics(referencedProject, acceptable: diagnostic => diagnostic.Id == "CS1591");
+        // Generate the referenced project rather than hand-writing it, so that the accessibility of the members is covered as well.
+        CSharpCompilation starterCompilation = this.compilation;
+        this.compilation = starterCompilation.WithAssemblyName("IVTableReference");
+        using (IGenerator referencedGenerator = this.CreateGenerator(DefaultTestGeneratorOptions with { AllowMarshaling = false, Public = existingTypeIsVisible }))
+        {
+            Assert.True(referencedGenerator.TryGenerate("IStream", CancellationToken.None));
+            Assert.True(referencedGenerator.TryGenerate("S_OK", CancellationToken.None));
+            this.CollectGeneratedCode(referencedGenerator);
+        }
 
+        CSharpCompilation referencedProject = this.compilation;
+        this.AssertNoDiagnostics(referencedProject);
+
+        this.compilation = starterCompilation;
         this.compilation = this.compilation.AddReferences(referencedProject.ToMetadataReference());
         this.generator = this.CreateGenerator(DefaultTestGeneratorOptions with { AllowMarshaling = false, Public = true });
         Assert.True(this.generator.TryGenerate("ITypeInfo", CancellationToken.None));
