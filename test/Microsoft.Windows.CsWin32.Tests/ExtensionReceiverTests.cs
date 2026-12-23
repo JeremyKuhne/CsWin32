@@ -690,6 +690,38 @@ namespace Windows.Win32.Foundation
     }
 
     /// <summary>
+    /// Multi-assembly composition with three layers: an owner, and two extenders that both request the same API.
+    /// The upper extender must reuse what the lower one already added, otherwise every use of it is ambiguous.
+    /// </summary>
+    /// <param name="api">The API that both extenders request.</param>
+    /// <param name="usage">An expression that uses the API.</param>
+    [Theory]
+    [InlineData("E_FAIL", "Windows.Win32.Foundation.HRESULT.E_FAIL")] // Attaches to a struct that the owner declares.
+    [InlineData("WM_NULL", "PInvoke.WM_NULL")]
+    [InlineData("GetTickCount", "PInvoke.GetTickCount()")]
+    [InlineData("LoadIcon", "PInvoke.LoadIcon(default, default(Windows.Win32.Foundation.PCWSTR))")] // W suffix and a const string.
+    [InlineData("GetWindowText", "PInvoke.GetWindowText(default, default(Windows.Win32.Foundation.PWSTR), 0)")] // W suffix and a mutable string.
+    [InlineData("SHObjectProperties", "PInvoke.SHObjectProperties(default, default(Windows.Win32.UI.Shell.SHOP_TYPE), default(Windows.Win32.Foundation.PCWSTR), default)")] // Associated enum.
+    public void Dedup_ApiAddedByReferencedExtender_IsNotAmbiguous(string api, string usage)
+    {
+        CSharpCompilation starterCompilation = this.starterCompilations["net10.0"];
+        GeneratorOptions ownerOptions = DefaultTestGeneratorOptions with { AllowMarshaling = false, Public = true, ClassName = ReceiverName };
+
+        CSharpCompilation owner = this.GenerateLayer(starterCompilation.WithAssemblyName("Owner"), ownerOptions, "HRESULT", "CoTaskMemFree");
+        CSharpCompilation lower = this.GenerateLayer(
+            starterCompilation.WithAssemblyName("Lower").AddReferences(owner.ToMetadataReference()),
+            ownerOptions with { ClassName = "LowerInterop", ExtensionReceiver = ReceiverName },
+            api);
+        CSharpCompilation upper = this.GenerateLayer(
+            starterCompilation.WithAssemblyName("Upper").AddReferences(owner.ToMetadataReference(), lower.ToMetadataReference()),
+            ownerOptions with { ClassName = "UpperInterop", ExtensionReceiver = ReceiverName },
+            api);
+
+        upper = this.AddCode($"namespace Consumer {{ using Windows.Win32; internal static class Usage {{ internal static object Get() => {usage}; }} }}", compilation: upper);
+        this.AssertNoDiagnostics(upper);
+    }
+
+    /// <summary>
     /// When the typedef struct is generated locally (this assembly owns it), the struct-typed constant is
     /// injected directly into the struct declaration exactly as without the feature — no <c>extension(&lt;struct&gt;)</c>
     /// block is created, since we can add the member to the struct we own.
@@ -768,5 +800,18 @@ namespace Windows.Win32.Foundation
         ParameterSyntax receiverParam = Assert.Single(block.ParameterList!.Parameters);
         Assert.NotNull(receiverParam.Type);
         return receiverParam.Type!.ToString().Trim();
+    }
+
+    private CSharpCompilation GenerateLayer(CSharpCompilation compilation, GeneratorOptions options, params string[] apis)
+    {
+        using SuperGenerator generator = this.CreateGenerator(options, compilation);
+        foreach (string api in apis)
+        {
+            Assert.True(generator.TryGenerate(api, TestContext.Current.CancellationToken));
+        }
+
+        compilation = this.AddGeneratedCode(compilation, generator);
+        this.AssertNoDiagnostics(compilation);
+        return compilation;
     }
 }

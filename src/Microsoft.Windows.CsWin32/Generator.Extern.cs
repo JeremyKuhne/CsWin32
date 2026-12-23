@@ -158,17 +158,38 @@ public partial class Generator
         {
             MethodSignature<TypeHandleInfo> sig = methodDefinition.DecodeSignature(this.SignatureHandleProvider, null);
             string[] parameterTypeNames = new string[sig.ParameterTypes.Length];
-            for (int i = 0; i < sig.ParameterTypes.Length; i++)
+            foreach (ParameterHandle parameterHandle in methodDefinition.GetParameters())
             {
-                // Use the same projection settings the extern emission uses, so the textual form of each
+                Parameter parameter = this.Reader.GetParameter(parameterHandle);
+                if (parameter.SequenceNumber == 0)
+                {
+                    continue;
+                }
+
+                // Use the same projection settings and attributes the extern emission uses, so the textual form of each
                 // parameter type matches what a CsWin32-emitted extension member in another assembly would
                 // also produce (subject to the normalization in IsExtensionMemberAlreadyOnReceiver).
+                // The attributes matter: [Const] is what turns PWSTR into PCWSTR.
+                int i = parameter.SequenceNumber - 1;
                 parameterTypeNames[i] = sig.ParameterTypes[i]
-                    .ToTypeSyntax(this.externSignatureTypeSettings, GeneratingElement.ExternMethod, null)
+                    .ToTypeSyntax(this.externSignatureTypeSettings, GeneratingElement.ExternMethod, parameter.GetCustomAttributes().QualifyWith(this), parameter.Attributes)
                     .Type.ToString();
+
+                // The emitted method takes the associated enum, when there is one, in place of the primitive type.
+                if (this.FindAssociatedEnum(parameter.GetCustomAttributes()) is IdentifierNameSyntax enumName && !(this.options.AllowMarshaling && this.useSourceGenerators))
+                {
+                    parameterTypeNames[i] = enumName.Identifier.ValueText;
+                }
             }
 
-            if (this.IsExtensionMemberAlreadyOnReceiver(this.Reader.GetString(methodDefinition.Name), parameterTypeNames, ReceiverMemberKind.Method))
+            // Look for the name that is emitted, which drops the W suffix of wide character functions.
+            string emittedName = this.Reader.GetString(methodDefinition.Name);
+            if (this.TryGetRenamedMethod(emittedName, out string? renamed))
+            {
+                emittedName = renamed;
+            }
+
+            if (this.IsExtensionMemberAlreadyOnReceiver(emittedName, parameterTypeNames, ReceiverMemberKind.Method))
             {
                 return;
             }

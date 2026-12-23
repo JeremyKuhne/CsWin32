@@ -1669,8 +1669,30 @@ public partial class Generator : IGenerator, IDisposable
             return false;
         }
 
-        INamespaceSymbol? targetNamespace = receiver.ContainingNamespace;
-        if (targetNamespace is null)
+        return this.IsExtensionMemberAlreadyOnType(receiver, receiver.ContainingNamespace, memberName, parameterTypeNames, memberKind);
+#else
+        // The Roslyn 4 symbol model has no IsExtension / ExtensionParameter API. The feature is gated to
+        // Roslyn 5; on this leg the option itself is rejected via PInvoke013 in SourceGenerator.Execute.
+        _ = memberName;
+        _ = parameterTypeNames;
+        _ = memberKind;
+        return false;
+#endif
+    }
+
+#if ROSLYN5
+    /// <summary>
+    /// Tests whether an accessible static class in <paramref name="targetNamespace"/>, in this or any referenced assembly, already declares a matching extension member on <paramref name="extendedType"/>.
+    /// </summary>
+    /// <param name="extendedType">The type that the extension block must extend.</param>
+    /// <param name="targetNamespace">The namespace to search for host classes.</param>
+    /// <param name="memberName">The simple member name to look for.</param>
+    /// <param name="parameterTypeNames">The textual form of each parameter type. See <see cref="IsExtensionMemberAlreadyOnReceiver"/>.</param>
+    /// <param name="memberKind">The kind of member being probed for.</param>
+    /// <returns><see langword="true"/> if a matching extension member exists; otherwise <see langword="false"/>.</returns>
+    internal bool IsExtensionMemberAlreadyOnType(INamedTypeSymbol extendedType, INamespaceSymbol? targetNamespace, string memberName, IReadOnlyList<string> parameterTypeNames, ReceiverMemberKind memberKind)
+    {
+        if (this.compilation is null || targetNamespace is null)
         {
             return false;
         }
@@ -1705,7 +1727,7 @@ public partial class Generator : IGenerator, IDisposable
                     }
 
                     ITypeSymbol? receiverParameterType = nested.ExtensionParameter?.Type;
-                    if (receiverParameterType is null || !SymbolEqualityComparer.Default.Equals(receiverParameterType, receiver))
+                    if (receiverParameterType is null || !SymbolEqualityComparer.Default.Equals(receiverParameterType, extendedType))
                     {
                         continue;
                     }
@@ -1727,18 +1749,11 @@ public partial class Generator : IGenerator, IDisposable
         }
 
         return false;
-#else
-        // The Roslyn 4 symbol model has no IsExtension / ExtensionParameter API. The feature is gated to
-        // Roslyn 5; on this leg the option itself is rejected via PInvoke013 in SourceGenerator.Execute.
-        _ = memberName;
-        _ = parameterTypeNames;
-        _ = memberKind;
-        return false;
-#endif
     }
+#endif
 
     /// <summary>
-    /// Tests whether the typedef struct named by <paramref name="structFullMetadataName"/> already exposes an accessible value member (a field or a parameterless property) named <paramref name="memberName"/> in this or a referenced assembly. Supports multi-assembly composition: when a lower layer already surfaced a struct-typed constant (typically by injecting it directly into the generated struct), a higher layer must not re-emit it as an <c>extension(&lt;struct&gt;)</c> member and cause a duplicate. Always returns <see langword="false"/> on the Roslyn 4 leg (the feature is gated to Roslyn 5).
+    /// Tests whether the typedef struct named by <paramref name="structFullMetadataName"/> already exposes an accessible value member (a field or a parameterless property) named <paramref name="memberName"/> in this or a referenced assembly. Supports multi-assembly composition: when a lower layer already surfaced a struct-typed constant (by injecting it directly into the generated struct, or as an <c>extension(&lt;struct&gt;)</c> member when that layer is itself an extender), a higher layer must not re-emit it as an <c>extension(&lt;struct&gt;)</c> member and cause a duplicate. Always returns <see langword="false"/> on the Roslyn 4 leg (the feature is gated to Roslyn 5).
     /// </summary>
     /// <param name="structFullMetadataName">The fully-qualified metadata name of the typedef struct (e.g. <c>Windows.Win32.Foundation.NTSTATUS</c>).</param>
     /// <param name="memberName">The simple constant name to look for.</param>
@@ -1765,6 +1780,12 @@ public partial class Generator : IGenerator, IDisposable
                 {
                     return true;
                 }
+            }
+
+            // Another extender may have already attached the constant. A second one would make every use of it ambiguous.
+            if (this.IsExtensionMemberAlreadyOnType(structType, this.GetExtensionReceiverSymbol()?.ContainingNamespace, memberName, Array.Empty<string>(), ReceiverMemberKind.Value))
+            {
+                return true;
             }
         }
 
